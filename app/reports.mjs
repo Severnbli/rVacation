@@ -1,6 +1,8 @@
 import { summarize } from './domain.mjs'
 import { isRecordDate, localDate } from './periods.mjs'
 
+export const reportPageSizes = ['A3', 'A4', 'A5', 'Letter', 'Legal']
+
 export function reportDateError({ start, end }) {
   if (!isRecordDate(start) || !isRecordDate(end)) return 'invalidDate'
   return start > end ? 'invalidRange' : ''

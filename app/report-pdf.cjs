@@ -2,6 +2,7 @@ const { app, BrowserWindow, dialog } = require('electron')
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const { isRecordDate } = require('./periods.mjs')
+const { reportPageSizes } = require('./reports.mjs')
 
 const page = `<!doctype html>
 <meta charset="utf-8">
@@ -19,6 +20,13 @@ const page = `<!doctype html>
   th { background: #dce8e1; font-size: 9pt; }
   tbody tr:nth-child(even) { background: #f0f4f2; }
   .number { text-align: right; font-variant-numeric: tabular-nums; }
+  .compact { font-size: 9pt; }
+  .compact h1 { font-size: 16pt; }
+  .compact th, .compact td { padding: 4pt; }
+  .compact th { font-size: 7.5pt; padding-inline: 3pt; }
+  .monochrome { color: #000; }
+  .monochrome th, .monochrome td { border-color: #000; }
+  .monochrome th, .monochrome tbody tr:nth-child(even) { background: white; }
 </style>
 <body></body>`
 
@@ -46,6 +54,11 @@ function reportMarkup({ title, details, columns, rows, empty }) {
 
 async function saveReport(parent, report) {
   const { start, end } = report.dates
+  const pageSize = reportPageSizes.includes(report.paperSize) ? report.paperSize : 'A4'
+  const landscape = report.orientation === 'landscape' ||
+    (report.orientation !== 'portrait' && report.columns.length > (pageSize === 'A5' ? 4 : 5))
+  const compact = pageSize === 'A5' || (!landscape && report.columns.length > 7)
+  const monochrome = report.monochrome === true
   const suffix = isRecordDate(start) && isRecordDate(end) ? (start === end ? `-${start}` : `-${start}_${end}`) : ''
   const result = await dialog.showSaveDialog(parent, {
     defaultPath: path.join(app.getPath('documents'), `rVacation${suffix}.pdf`),
@@ -62,14 +75,17 @@ async function saveReport(parent, report) {
     await printWindow.webContents.executeJavaScript(`
       document.documentElement.lang = ${JSON.stringify(report.language)};
       document.title = ${JSON.stringify(report.title)};
+      document.body.classList.toggle('compact', ${compact});
+      document.body.classList.toggle('monochrome', ${monochrome});
       document.body.innerHTML = ${JSON.stringify(markup)};
       document.fonts.ready;
     `)
     const pdf = await printWindow.webContents.printToPDF({
-      pageSize: 'A4',
-      landscape: report.columns.length > 5,
-      printBackground: true,
-      margins: { top: 0.5, bottom: 0.55, left: 0.5, right: 0.5 },
+      pageSize,
+      landscape,
+      printBackground: !monochrome,
+      margins: pageSize === 'A5' ? { top: 0.38, bottom: 0.45, left: 0.35, right: 0.35 } :
+        { top: 0.5, bottom: 0.55, left: 0.5, right: 0.5 },
       displayHeaderFooter: true,
       generateTaggedPDF: true,
       headerTemplate: '<span></span>',

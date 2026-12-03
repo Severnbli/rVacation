@@ -2,7 +2,7 @@ import { annualVacationCharge, annualVacationPeriods } from './domain.mjs'
 import { parseHolidayDates } from './holiday-import.mjs'
 import { interruptsVacation, leaveKinds, movesWorkingYear } from './leave-types.mjs'
 import { isRecordDate, localDate as today, periodOn, periodsFor } from './periods.mjs'
-import { leaveInRange, reportDateError, workingYearsInRange } from './reports.mjs'
+import { leaveInRange, reportDateError, reportPageSizes, workingYearsInRange } from './reports.mjs'
 
 const main = document.querySelector('#main')
 const dialog = document.querySelector('#editor')
@@ -338,11 +338,20 @@ function openReport(workerId) {
   if (page === 'overview' && balanceDate) dateSelection.day = balanceDate
   const selected = workerId || (fromLeave ? leaveFilter.workerId : '')
   const types = Object.keys(reportColumns).map(id => ({ id, name: t(id + 'Report') }))
+  const paperSizes = reportPageSizes.map(id => ({ id, name: id }))
+  const orientations = ['automatic', 'portrait', 'landscape'].map(id => ({ id, name: t(id) }))
   const workers = workerChoices(snapshot.records)
   reportDialog.innerHTML = `<form class="dialog-content">
     <h2 id="report-title">${t('exportPdf')}</h2>
     <label>${t('reportType')}<select name="reportType" autofocus>${options(types, reportType)}</select></label>
     <div class="report-dates">${dateScope(dateSelection)}</div>
+    <details class="report-layout"><summary>${t('pdfLayout')}</summary>
+      <div>
+        <label>${t('paperSize')}<select name="paperSize">${options(paperSizes, 'A4')}</select></label>
+        <label>${t('orientation')}<select name="orientation">${options(orientations, 'automatic')}</select></label>
+        <label class="check"><input type="checkbox" name="monochrome">${t('monochrome')}</label>
+      </div>
+    </details>
     <div class="report-options"><fieldset class="report-workers"><legend>${t('workers')}</legend>
       <div class="report-worker-toolbar">
         <label class="check"><input type="checkbox" name="allWorkers">${t('allWorkers')}</label>
@@ -448,7 +457,8 @@ async function saveReport(event) {
     const result = await desktop.saveReport({
       language, title: t(reportType + 'Report'), dates, details: [dateLabel, scope, notes].filter(Boolean),
       columns: columns.map(key => ({ key, label: t(key) })), rows: rows.map(row => columns.map(key => row[key])),
-      empty: t('noLeaveMatches'),
+      empty: t('noLeaveMatches'), paperSize: values.paperSize, orientation: values.orientation,
+      monochrome: data.has('monochrome'),
     })
     if (result.error) setFormError(form, result.error)
     else if (!result.canceled) {

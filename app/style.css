@@ -114,6 +114,11 @@ legend { padding: 0 5px; }
 }
 .report-footer .error:not(:empty) { margin-bottom: 7px; }
 .report-options { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr); gap: 12px; align-items: start; }
+.report-layout { border: 2px solid var(--line); border-radius: 7px; padding: 8px 11px; }
+.report-layout summary { cursor: pointer; font-weight: 600; }
+.report-layout > div { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 14px; padding-top: 9px; }
+.report-layout select { min-width: 6rem; }
+.report-layout .check { align-self: end; padding-block: 9px; }
 .report-columns:not([hidden]) { grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); max-height: none; }
 .report-columns label { overflow-wrap: anywhere; }
 .report-workers { max-height: none; overflow: visible; }
