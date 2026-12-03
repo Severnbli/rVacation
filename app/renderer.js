@@ -2,9 +2,11 @@ import { annualVacationCharge, annualVacationPeriods } from './domain.mjs'
 import { parseHolidayDates } from './holiday-import.mjs'
 import { interruptsVacation, leaveKinds, movesWorkingYear } from './leave-types.mjs'
 import { isRecordDate, localDate as today, periodOn, periodsFor } from './periods.mjs'
+import { leaveInRange, reportDateError, workingYearsInRange } from './reports.mjs'
 
 const main = document.querySelector('#main')
 const dialog = document.querySelector('#editor')
+const reportDialog = document.querySelector('#report')
 const holidayCatalog = document.querySelector('#holiday-catalog')
 const updatePrompt = document.querySelector('#update-prompt')
 const nav = document.querySelector('#nav')
@@ -21,6 +23,11 @@ let importingDatabase = false
 let page = 'overview'
 let balanceDate = ''
 let periodWorkerId = ''
+const dateDefaults = () => {
+  const day = today()
+  return { day, from: day.slice(0, 4) + '-01-01', to: day }
+}
+let leaveFilter = { workerId: '', mode: 'all', ...dateDefaults() }
 let groupId = ''
 let holidayYear
 let sortBy = 'name'
@@ -74,10 +81,11 @@ function textarea(name, key, value, hint) {
   return `<label>${t(key)}<textarea name="${name}">${escape(value)}</textarea><small>${t(hint)}</small></label>`
 }
 
-function table(columns, rows, empty) {
+function table(columns, rows, empty, compact = false) {
   if (!rows.length) return `<p class="empty">${t(empty)}</p>`
-  return `<div class="table-wrap"><table><thead><tr>${columns.map(key => `<th scope="col">${t(key)}</th>`).join('')}</tr></thead>
-    <tbody>${rows.join('')}</tbody></table></div>`
+  return `<div class="table-wrap"><table${compact ? ' role="table"' : ''}>
+    <thead><tr>${columns.map(key => `<th scope="col">${t(key)}</th>`).join('')}</tr></thead>
+    <tbody${compact ? ' role="rowgroup"' : ''}>${rows.join('')}</tbody></table></div>`
 }
 
 function groupBadges(worker, groups) {
@@ -111,6 +119,7 @@ function filters(records, showDate) {
 
 function workerRows(records, overview) {
   const balances = new Map(snapshot.balances.map(balance => [balance.id, balance]))
+  const names = new Map(workerChoices(records).map(worker => [worker.id, worker.name]))
   return sortWorkers(records).map(worker => {
     const balance = balances.get(worker.id)
     const { max, personal, groupNames: limitingGroups } = balance.rule
@@ -118,13 +127,14 @@ function workerRows(records, overview) {
     const rule = personal ? t('personal') : limitingGroups.join(', ')
     const periodCell = period ? `${escape(periodName(period))}<br><small>${periodDates(period)}</small>` :
       t(balance.periods.length ? 'none' : 'noWorkerPeriod')
-    return `<tr><td><strong>${escape(worker.name)}</strong></td><td>${groupBadges(worker, records.groups)}</td>
+    return `<tr><td><strong>${escape(names.get(worker.id))}</strong></td><td>${groupBadges(worker, records.groups)}</td>
       ${overview ? `<td>${periodCell}</td><td class="number">${period ? number(period.used) : t('none')}</td>` : ''}
       <td class="number">${totalDays(max)}${rule ? `<br><small>${escape(rule)}</small>` : ''}</td>
       ${overview ? `<td class="number ${period?.remaining < 0 ? 'over' : ''}">${period ? totalDays(period.remaining) : t('none')}</td>` : ''}
-      <td><div class="actions">${overview ? button('vacation-for', 'recordShort', worker.id, 'small') +
-        button('worker-periods', 'periods', worker.id, 'small') : button('edit-worker', 'edit', worker.id, 'small') +
-        button('worker-periods', 'periods', worker.id, 'small') + button('fire-worker', 'markFired', worker.id, 'small danger')}</div></td></tr>`
+      <td><div class="actions">${button(overview ? 'vacation-for' : 'edit-worker', overview ? 'recordShort' : 'edit', worker.id, 'small')}
+        ${button('worker-periods', 'periods', worker.id, 'small')}
+        ${button('worker-leave', 'leaveHistory', worker.id, 'small')}
+        ${overview ? '' : button('fire-worker', 'markFired', worker.id, 'small danger')}</div></td></tr>`
   })
 }
 
@@ -134,7 +144,8 @@ function overview(records) {
     ['groups', records.groups.length],
     ['vacations', records.vacations.length],
   ]
-  return heading('overview', button('new-vacation', 'recordVacation', '', 'primary')) +
+  return heading('overview', (records.workers.length ? button('open-report', 'exportPdf') : '') +
+    button('new-vacation', 'recordVacation', '', 'primary')) +
     (snapshot.showLegacyImport ? `<section class="panel setup"><div class="panel-body"><h2>${t('legacyRecords')}</h2>
     <p>${t('legacyRecordsHelp')}</p><div class="actions">${button('page', 'settings', 'settings')}</div></div></section>` : '') +
     (!records.workers.length ? `<section class="panel setup"><div class="panel-body"><h2>${t('getStarted')}</h2>
@@ -215,7 +226,7 @@ function renderPeriods(records) {
   const templates = records.periodTemplates.slice().sort((a, b) => a.name.localeCompare(b.name, language))
     .map(item => `<tr><td><strong>${escape(item.name)}</strong></td><td>${displayDate(item.start)}</td>
       <td>${button('edit-template', 'edit', item.id, 'small')}</td></tr>`)
-  return heading('periods', button('new-template', 'addTemplate')) +
+  return heading('periods', (worker ? button('open-report', 'exportPdf', worker.id) : '') + button('new-template', 'addTemplate')) +
     `<section class="panel"><div class="panel-top">
       ${worker ? `<label>${t('worker')}<select data-filter="period-worker">${options(workers, worker.id)}</select></label>
         ${button('edit-worker-period', worker.periodStart ? 'editPeriodStart' : 'setPeriodStart', worker.id, 'primary')}`
@@ -227,19 +238,231 @@ function renderPeriods(records) {
       ${table(['name', 'start', 'actions'], templates, 'noTemplates')}</section>`
 }
 
-function renderVacations(records) {
-  const workers = new Map(records.workers.map(worker => [worker.id, worker]))
+function scopedDates({ mode, day, from, to }) {
+  if (mode === 'day') return { start: day, end: day }
+  if (mode === 'range') return { start: from, end: to }
+  return {}
+}
+
+function dateScope({ mode, day, from, to }) {
+  const modes = [{ id: 'all', name: t('allDates') }, { id: 'day', name: t('singleDay') }, { id: 'range', name: t('dateRange') }]
+  const limits = 'min="1000-01-01" max="9999-12-31" required'
+  return `<label>${t('dateFilter')}<select name="mode">${options(modes, mode)}</select></label>
+    <div data-date-mode="day" ${mode === 'day' ? '' : 'hidden'}>
+      ${field('day', 'date', day, 'date', limits + (mode === 'day' ? '' : ' disabled'))}</div>
+    <div class="date-fields" data-date-mode="range" ${mode === 'range' ? '' : 'hidden'}>
+      ${field('from', 'start', from, 'date', limits + (mode === 'range' ? '' : ' disabled'))}
+      ${field('to', 'end', to, 'date', limits + (mode === 'range' ? '' : ' disabled'))}</div>`
+}
+
+function updateDateScope(container, mode) {
+  for (const section of container.querySelectorAll('[data-date-mode]')) {
+    section.hidden = section.dataset.dateMode !== mode
+    for (const input of section.querySelectorAll('input')) input.disabled = section.hidden
+  }
+}
+
+function workerChoices(records) {
+  const totals = new Map()
+  for (const worker of records.workers) totals.set(worker.name, (totals.get(worker.name) ?? 0) + 1)
+  const occurrences = new Map()
+  return records.workers.map(worker => {
+    if (totals.get(worker.name) === 1) return worker
+    const occurrence = (occurrences.get(worker.name) ?? 0) + 1
+    occurrences.set(worker.name, occurrence)
+    const name = `${worker.name} · #${number(occurrence)}`
+    return { ...worker, name, label: [name, ...groupNames(worker, records.groups)].join(' · ') }
+  }).sort((a, b) => a.name.localeCompare(b.name, language, { numeric: true }))
+}
+
+function compactLabel(key) {
+  return `<small class="compact-label" aria-hidden="true">${t(key)}</small>`
+}
+
+function leaveResults(records) {
+  const dates = scopedDates(leaveFilter)
+  const error = leaveFilter.mode === 'all' ? '' : reportDateError(dates)
+  if (error) return `<p class="empty error" role="alert">${t(error)}</p>`
+  const workers = new Map(workerChoices(records).map(worker => [worker.id, worker]))
   const balances = new Map(snapshot.balances.map(balance => [balance.id, balance]))
-  const rows = records.vacations.slice().sort((a, b) => b.start.localeCompare(a.start)).map(item => {
+  const selected = leaveFilter.workerId ? new Set([leaveFilter.workerId]) : undefined
+  const rows = leaveInRange(records.vacations, dates, selected).map(item => {
     const worker = workers.get(item.workerId)
     const period = balances.get(item.workerId).periods.find(period => period.id === item.periodId)
     const credit = item.interruptedDays ? `<br><small>${t('interruptedDays').replace('{days}', number(item.interruptedDays))}</small>` : ''
-    return `<tr><td><strong>${escape(worker.name)}</strong></td><td>${t(item.kind)}</td><td>${period ? escape(periodName(period)) : t('none')}</td>
-      <td>${displayDate(item.start)}</td><td>${displayDate(item.end)}</td><td class="number">${number(item.days)}${credit}</td><td><div class="actions">
+    return `<tr role="row"><td role="cell"><strong>${escape(worker.name)}</strong></td><td role="cell">${t(item.kind)}</td>
+      <td role="cell">${compactLabel('period')}${period ? escape(periodName(period)) : t('none')}</td>
+      <td role="cell" class="leave-dates">${compactLabel('dateRange')}${displayDate(item.start)}${item.end === item.start ? '' : ` <small>– ${displayDate(item.end)}</small>`}</td>
+      <td role="cell" class="number">${compactLabel('days')}${number(item.days)}${credit}</td><td role="cell"><div class="actions">
       ${button('edit-vacation', 'edit', item.id, 'small')}${button('delete-vacation', 'delete', item.id, 'small danger')}</div></td></tr>`
   })
-  return heading('vacations', button('new-vacation', 'recordVacation', '', 'primary')) +
-    `<section class="panel">${table(['worker', 'leaveKind', 'period', 'start', 'end', 'days', 'actions'], rows, 'noVacations')}</section>`
+  return `<p class="leave-count" role="status">${t('recordCount').replace('{count}', number(rows.length))}</p>` +
+    table(['worker', 'leaveKind', 'period', 'dateRange', 'days', 'actions'], rows,
+      records.vacations.length ? 'noLeaveMatches' : 'noVacations', true)
+}
+
+function renderVacations(records) {
+  const hasWorkers = records.workers.length > 0
+  const choices = workerChoices(records).map(worker => ({ id: worker.id, name: worker.label ?? worker.name }))
+  return heading('vacations', (hasWorkers ? button('open-report', 'exportPdf') : '') +
+    button(hasWorkers && leaveFilter.workerId ? 'vacation-for' : 'new-vacation', 'recordVacation', leaveFilter.workerId, 'primary')) +
+    `<section class="panel leave-panel">
+      ${hasWorkers ? `<div class="panel-top leave-filters" id="leave-filters">
+        <label>${t('worker')}<select name="workerId">${options(choices, leaveFilter.workerId, 'allWorkers')}</select></label>
+        ${dateScope(leaveFilter)}
+        ${button('clear-leave-filters', 'clearFilters')}
+      </div>` : ''}
+      <div id="leave-results">${leaveResults(records)}</div>
+    </section>`
+}
+
+function updateLeaveFilters() {
+  const filters = document.querySelector('#leave-filters')
+  const record = main.querySelector('header .primary')
+  leaveFilter = Object.fromEntries([...filters.querySelectorAll('input, select')].map(input => [input.name, input.value]))
+  updateDateScope(filters, leaveFilter.mode)
+  record.dataset.action = leaveFilter.workerId ? 'vacation-for' : 'new-vacation'
+  record.dataset.id = leaveFilter.workerId
+  document.querySelector('#leave-results').innerHTML = leaveResults(snapshot.records)
+}
+
+const reportColumns = {
+  brief: ['worker', 'period', 'start', 'end', 'used', 'remaining', 'limit', 'groups', 'offsetDays', 'socialDays'],
+  detailed: ['worker', 'leaveKind', 'period', 'start', 'end', 'days', 'returnedDays', 'groups'],
+}
+
+function openReport(workerId) {
+  const fromLeave = page === 'vacations'
+  const reportType = fromLeave ? 'detailed' : 'brief'
+  const dateSelection = fromLeave ? leaveFilter : { ...dateDefaults(), mode: 'day' }
+  if (page === 'overview' && balanceDate) dateSelection.day = balanceDate
+  const selected = workerId || (fromLeave ? leaveFilter.workerId : '')
+  const types = Object.keys(reportColumns).map(id => ({ id, name: t(id + 'Report') }))
+  const workers = workerChoices(snapshot.records)
+  reportDialog.innerHTML = `<form class="dialog-content">
+    <h2 id="report-title">${t('exportPdf')}</h2>
+    <label>${t('reportType')}<select name="reportType" autofocus>${options(types, reportType)}</select></label>
+    <div class="report-dates">${dateScope(dateSelection)}</div>
+    <div class="report-options"><fieldset class="report-workers"><legend>${t('workers')}</legend>
+      <div class="report-worker-toolbar">
+        <label class="check"><input type="checkbox" name="allWorkers">${t('allWorkers')}</label>
+        <span data-worker-count role="status"></span>
+      </div>
+      ${workers.length > 6 ? field('workerSearch', 'search', '', 'search') : ''}
+      <div class="report-worker-list">${workers.map(worker => `<label class="check"><input type="checkbox"
+        name="workerIds" value="${escape(worker.id)}" ${!selected || selected === worker.id ? 'checked' : ''}>
+        <span>${escape(worker.label ?? worker.name)}</span></label>`).join('')}
+        <p data-worker-empty hidden>${t('noMatches')}</p>
+      </div>
+    </fieldset>
+    ${Object.entries(reportColumns).map(([type, columns]) => `<fieldset class="report-columns" data-report-type="${type}">
+      <legend>${t('reportColumns')}</legend>
+      ${columns.map((key, index) => `<label class="check"><input type="checkbox" name="columns" value="${key}"
+        ${index < 6 ? 'checked' : ''}>${t(key)}</label>`).join('')}
+    </fieldset>`).join('')}</div>
+    <div class="report-footer">
+      <p class="error" role="alert"></p>
+      <div class="actions dialog-actions">${button('close-report', 'cancel')}<button class="primary" type="submit">${t('savePdf')}</button></div>
+    </div>
+  </form>`
+  updateReportForm(reportDialog.querySelector('form'))
+  reportDialog.showModal()
+  reportDialog.scrollTop = 0
+}
+
+function updateReportForm(form) {
+  updateDateScope(form, form.elements.mode.value)
+  for (const fieldset of form.querySelectorAll('[data-report-type]')) {
+    fieldset.hidden = fieldset.dataset.reportType !== form.elements.reportType.value
+    fieldset.disabled = fieldset.hidden
+  }
+  const workers = [...form.querySelectorAll('[name="workerIds"]')]
+  const selected = workers.filter(input => input.checked).length
+  form.elements.allWorkers.checked = selected === workers.length
+  form.elements.allWorkers.indeterminate = selected > 0 && selected < workers.length
+  form.querySelector('[data-worker-count]').textContent = t('selectedWorkers')
+    .replace('{selected}', number(selected)).replace('{total}', number(workers.length))
+}
+
+function reportRows(type, records, range, workerIds) {
+  const workers = new Map(workerChoices(records).map(worker => [worker.id, worker]))
+  const groups = workerId => groupNames(workers.get(workerId), records.groups).join(', ') || t('none')
+  if (type === 'brief') {
+    return workingYearsInRange(records, range, workerIds)
+      .sort((a, b) => workers.get(a.workerId).name.localeCompare(workers.get(b.workerId).name, language, { numeric: true }))
+      .map(({ workerId, period, limit }) => ({
+        worker: workers.get(workerId).name, groups: groups(workerId), limit: totalDays(limit),
+        period: period ? periodName(period) : t('none'),
+        start: period ? displayDate(period.start) : t('none'),
+        end: period ? displayDate(period.end) : t('none'),
+        used: period ? number(period.used) : t('none'),
+        remaining: period ? totalDays(period.remaining) : t('none'),
+        offsetDays: period ? number(period.offset) : t('none'),
+        socialDays: period ? number(period.socialDays) : t('none'),
+      }))
+  }
+  const periods = new Map(snapshot.balances.map(balance => [balance.id, new Map(balance.periods.map(period => [period.id, period]))]))
+  return leaveInRange(records.vacations, range, workerIds).map(entry => {
+    const period = periods.get(entry.workerId).get(entry.periodId)
+    return {
+      worker: workers.get(entry.workerId).name, groups: groups(entry.workerId), leaveKind: t(entry.kind),
+      period: period ? periodName(period) : t('none'),
+      start: displayDate(entry.start), end: displayDate(entry.end), days: number(entry.days),
+      returnedDays: number(entry.interruptedDays ?? 0),
+    }
+  })
+}
+
+async function saveReport(event) {
+  event.preventDefault()
+  const form = event.target
+  if (form.dataset.saving) return
+  const data = new FormData(form)
+  const values = Object.fromEntries(data)
+  const { reportType, mode } = values
+  const dates = scopedDates(values)
+  const columns = data.getAll('columns')
+  const workerIds = new Set(data.getAll('workerIds'))
+  const dateError = mode === 'all' ? '' : reportDateError(dates)
+  if (dateError || !workerIds.size || !columns.length) {
+    setFormError(form, dateError || (!workerIds.size ? 'chooseReportWorkers' : 'chooseReportColumns'))
+    form.querySelector(dateError ? '[name="to"]:enabled, [name="day"]:enabled' :
+      !workerIds.size ? '[name="allWorkers"]' : '[name="columns"]:enabled').focus()
+    return
+  }
+  const submit = form.querySelector('[type="submit"]')
+  form.dataset.saving = 'yes'
+  submit.disabled = true
+  submit.textContent = t('savingPdf')
+  setFormError(form, '')
+  try {
+    const records = snapshot.records
+    const rows = reportRows(reportType, records, dates, workerIds)
+    const dateLabel = mode === 'all' ? t('allDates') :
+      dates.start === dates.end ? displayDate(dates.start) : periodDates(dates)
+    const scope = workerIds.size === records.workers.length ? t('allWorkers') :
+      workerIds.size === 1 ? workerChoices(records).find(worker => workerIds.has(worker.id)).name :
+        t('selectedWorkers').replace('{selected}', number(workerIds.size)).replace('{total}', number(records.workers.length))
+    const notes = reportType === 'brief' && columns.some(column => ['used', 'remaining'].includes(column)) ? t('periodTotalsNote') :
+      reportType === 'detailed' && columns.includes('days') ? t('leaveTotalsNote') : ''
+    const result = await desktop.saveReport({
+      language, title: t(reportType + 'Report'), dates, details: [dateLabel, scope, notes].filter(Boolean),
+      columns: columns.map(key => ({ key, label: t(key) })), rows: rows.map(row => columns.map(key => row[key])),
+      empty: t('noLeaveMatches'),
+    })
+    if (result.error) setFormError(form, result.error)
+    else if (!result.canceled) {
+      reportDialog.close()
+      toast('pdfSaved')
+    }
+  } catch {
+    setFormError(form, 'pdfFailed')
+  } finally {
+    delete form.dataset.saving
+    submit.disabled = false
+    submit.textContent = t('savePdf')
+    if (reportDialog.open) submit.focus()
+  }
 }
 
 function recordsStatus() {
@@ -501,6 +724,7 @@ function setSnapshot(result) {
     balances: result.balances.filter(balance => activeIds.has(balance.id)),
   }
   if (!workers.some(worker => worker.id === periodWorkerId)) periodWorkerId = ''
+  if (!activeIds.has(leaveFilter.workerId)) leaveFilter.workerId = ''
   if (!result.records.groups.some(group => group.id === groupId)) groupId = ''
 }
 
@@ -811,6 +1035,18 @@ document.addEventListener('submit', submitForm)
 document.addEventListener('close', showUpdatePrompt, true)
 document.addEventListener('change', event => {
   const source = event.target
+  if (source.closest('#leave-filters')) {
+    updateLeaveFilters()
+    return
+  }
+  if (reportDialog.contains(source)) {
+    if (source.name === 'allWorkers') {
+      for (const input of source.form.querySelectorAll('[name="workerIds"]')) input.checked = source.checked
+    }
+    updateReportForm(source.form)
+    setFormError(source.form, '')
+    return
+  }
   if (source.id === 'language') {
     language = source.value
     localStorage.setItem('language', language)
@@ -853,6 +1089,21 @@ document.addEventListener('input', event => {
   if (event.target.dataset.filter === 'search') applyFilter(event.target)
   if (['periodStart', 'socialTaken'].includes(event.target.name)) showChangeName(event.target)
 })
+reportDialog.addEventListener('input', event => {
+  const search = event.target
+  if (search.name !== 'workerSearch') return
+  const query = search.value.trim().toLocaleLowerCase(language)
+  let visible = false
+  for (const label of search.form.querySelectorAll('.report-worker-list label')) {
+    label.hidden = !label.textContent.toLocaleLowerCase(language).includes(query)
+    if (!label.hidden) visible = true
+  }
+  search.form.querySelector('[data-worker-empty]').hidden = visible
+})
+reportDialog.addEventListener('submit', saveReport)
+reportDialog.addEventListener('cancel', event => {
+  if (reportDialog.querySelector('form')?.dataset.saving) event.preventDefault()
+})
 dialog.addEventListener('cancel', event => {
   if (dialog.querySelector('form')?.dataset.saving) event.preventDefault()
 })
@@ -892,6 +1143,21 @@ document.addEventListener('click', async event => {
       render()
       main.querySelector('h1').focus()
       break
+    case 'worker-leave':
+      leaveFilter = { workerId: id, mode: 'all', ...dateDefaults() }
+      page = 'vacations'
+      render()
+      main.querySelector('#leave-filters [name="mode"]').focus()
+      break
+    case 'clear-leave-filters': {
+      const filters = target.closest('#leave-filters')
+      const defaults = { workerId: '', mode: 'all', ...dateDefaults() }
+      for (const input of filters.querySelectorAll('input, select')) input.value = defaults[input.name]
+      updateLeaveFilters()
+      break
+    }
+    case 'open-report': openReport(id); break
+    case 'close-report': if (!target.form.dataset.saving) reportDialog.close(); break
     case 'edit-worker-period': workerPeriodEdit(id); break
     case 'period-balance': balanceEdit(id); break
     case 'new-template': case 'edit-template': templateEdit(id); break

@@ -7,6 +7,7 @@ const Papa = require('papaparse')
 const { readSheet } = require('read-excel-file/node')
 const { RecordError } = require('./domain.mjs')
 const { listHolidayFiles, readHolidayFile } = require('./holiday-repository.mjs')
+const { saveReport } = require('./report-pdf.cjs')
 const { openRecords } = require('./storage.mjs')
 
 let window
@@ -108,6 +109,7 @@ async function launch() {
   register('records:import', importDatabase, 'databaseSaveFailed')
   register('records:folder', openDataFolder, 'dataFolderFailed')
   register('workers:file', openWorkers, 'invalidImport')
+  register('report:save', report => saveReport(window, report), 'pdfFailed')
   register('holidays:list', () => listHolidayFiles(net.fetch), 'holidayCatalogFailed')
   register('holidays:read', name => readHolidayFile(name, net.fetch))
   register('app:repository', () => shell.openExternal(repositoryUrl))
