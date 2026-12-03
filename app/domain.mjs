@@ -152,11 +152,11 @@ export function upgradePeriodRules(records) {
   return records
 }
 
-export function summarize(records) {
+export function summarize(records, through) {
   const leave = leaveByWorker(records.vacations)
   return records.workers.map(worker => {
     const rule = allowance(worker, records.groups)
-    const periods = periodsFor(worker, leave.get(worker.id) ?? [], records.settings.socialThreshold).map(period => {
+    const periods = periodsFor(worker, leave.get(worker.id) ?? [], records.settings.socialThreshold, through).map(period => {
       const max = effectiveLimit(rule.max, period.vacationCeiling)
       return { ...period, remaining: max === null ? null : max - period.used }
     })

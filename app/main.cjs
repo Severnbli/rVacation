@@ -7,6 +7,7 @@ const Papa = require('papaparse')
 const { readSheet } = require('read-excel-file/node')
 const { RecordError } = require('./domain.mjs')
 const { listHolidayFiles, readHolidayFile } = require('./holiday-repository.mjs')
+const { saveReport } = require('./report-pdf.cjs')
 const { openRecords } = require('./storage.mjs')
 
 let window
@@ -96,9 +97,13 @@ function register(channel, handler, failure = 'operationFailed') {
 
 async function launch() {
   window = new BrowserWindow({ width: 1280, height: 860, minWidth: 760, minHeight: 560,
-    backgroundColor: '#f2f4f3', autoHideMenuBar: true,
+    backgroundColor: '#f2f4f3', autoHideMenuBar: true, show: false,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true,
       contextIsolation: true, nodeIntegration: false },
+  })
+  window.once('ready-to-show', () => {
+    window.maximize()
+    window.show()
   })
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', event => event.preventDefault())
@@ -108,6 +113,7 @@ async function launch() {
   register('records:import', importDatabase, 'databaseSaveFailed')
   register('records:folder', openDataFolder, 'dataFolderFailed')
   register('workers:file', openWorkers, 'invalidImport')
+  register('report:save', report => saveReport(window, report), 'pdfFailed')
   register('holidays:list', () => listHolidayFiles(net.fetch), 'holidayCatalogFailed')
   register('holidays:read', name => readHolidayFile(name, net.fetch))
   register('app:repository', () => shell.openExternal(repositoryUrl))

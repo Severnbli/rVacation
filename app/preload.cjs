@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('desktop', {
   importDatabase: () => ipcRenderer.invoke('records:import'),
   openDataFolder: () => ipcRenderer.invoke('records:folder'),
   openWorkers: () => ipcRenderer.invoke('workers:file'),
+  saveReport: report => ipcRenderer.invoke('report:save', report),
   listHolidayFiles: () => ipcRenderer.invoke('holidays:list'),
   readHolidayFile: name => ipcRenderer.invoke('holidays:read', name),
   openRepository: () => ipcRenderer.invoke('app:repository'),
