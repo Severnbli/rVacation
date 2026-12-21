@@ -2,6 +2,8 @@
 
 rVacation is a Windows and Linux desktop app for tracking employee leave and vacation balances under the [Labour Code of the Republic of Belarus](https://pravo.by/document/?guid=3871&p0=HK9900296). The app ships in English, Belarusian, and Russian. Each OS user account has its own local SQLite database. Recording and viewing vacations works offline.
 
+![rVacation overview with example leave records](docs/promo.png)
+
 ## Install and start
 
 1. Download the Windows x64 installer or Linux x86-64 AppImage from [GitHub Releases](https://github.com/Severnbli/rVacation/releases/latest).
